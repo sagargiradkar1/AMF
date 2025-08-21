@@ -872,16 +872,16 @@ def main():
     
     # 🔧 CONFIGURE YOUR MANUFACTURERS ARRAY HERE
     MANUFACTURERS_ARRAY = [
-         "INTERROLL",
-    "AURORA",
-    "LOVEJOY",
-    "PARKER",
-    "ALGOOD",
-    "SMITH",
-    "KOYO",
-    "THOMPSON",
-    "SPIROL",
-    "CLIMAX"
+         "POCH",
+    "3COM",
+    "VALUE GUIDE",
+    "BALDOR",
+    "HABASIT",
+    "EFFILUX",
+    "BANNER ENGINEERING",
+    "KLOCKNER MOELLER",
+    "A-DERRICK, INC.",
+    "LEESON"
     ]
     
     # 🔧 OPTIONAL: Set maximum records per manufacturer (None for all records)
