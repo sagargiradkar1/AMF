@@ -9,8 +9,8 @@ import threading
 # ────────────────────────── GLOBAL CONFIGURATION ─────────────────────────
 
 
-BATCH_SIZE = 15  # OpenAI API batch size (multiple records per API call)
-CHUNK_SIZE = 15  # Records per chunk
+BATCH_SIZE = 10  # OpenAI API batch size (multiple records per API call)
+CHUNK_SIZE = 10  # Records per chunk
 MAX_WORKERS = 1  # Sequential processing
 
 
@@ -706,7 +706,7 @@ def main():
     INPUT_FILE = "COTs Data Cleanup - 2025 R1.xlsx"
     
     MANUFACTURERS = ["SMC"]
-    MAX_RECORDS = 200  # For testing
+    MAX_RECORDS = 1348  # For testing
 
 
     if not API_KEY:

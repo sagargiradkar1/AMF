@@ -12,13 +12,30 @@ import re
 import requests
 import os
 from dotenv import load_dotenv
+from datetime import datetime
 
 # Setup logging
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 
-# CONSTANTS FOR OPENAI BATCH PROCESSING
-OPENAI_BATCH_SIZE = 5  # Number of records to send to OpenAI in one batch
+# 🔧 API RATE LIMITING CONFIGURATION
+OPENAI_BATCH_SIZE = 10  # Reduced from 5 for better rate limiting
 OPENAI_API_TIMEOUT = 60  # API timeout in seconds
+API_CALL_DELAY_SECONDS = 5  # Delay between API calls (adjustable)
+RATE_LIMIT_BACKOFF_SECONDS = 60  # Wait time when rate limited
+
+# 🏭 MULTI-MANUFACTURER CONFIGURATION
+MANUFACTURERS_ARRAY = [
+    "WEIDMULLER",
+    "SIEMENS",
+    "POBCO",
+    "HAMMOND",
+    "SCHAEFERS",
+    "SOLBERG",
+    "PANDUIT",
+    "KENDRICK TOOL & ENGINEERING CO., INC.",
+    "DUFF NORTON",
+    "MELTRIC"
+]
 
 class MultiManufacturerVerifier:
     def __init__(self, excel_file_path):
@@ -37,12 +54,31 @@ class MultiManufacturerVerifier:
         self.openai_queue = []
         self.step5_queue = []  # For records that fail OpenAI processing
         
+        # Multi-manufacturer tracking
+        self.overall_stats = {
+            'total_manufacturers': 0,
+            'completed_manufacturers': 0,
+            'total_records_processed': 0,
+            'total_successful_verifications': 0,
+            'start_time': None,
+            'manufacturer_results': []
+        }
+        
         self.manufacturer_websites = {
-             "GRANT": "https://www.grantcooling.com/",
-            "HELUKABEL": "https://www.helukabel.com/",
-            "MOELLER ELECTRIC": "https://www.moeller.net/",
-            "ILME": "https://www.ilme.com/",
-            "FERRAZ SHAWMUT": "https://www.ferrazshawmut.com/"
+            "SMC": "https://www.smcworld.com/en-jp",
+            "WEIDMULLER": "https://www.weidmuller.com/en/",
+            "SIEMENS": "https://www.siemens.com/global/en.html",
+            "HARTING ELECTRONICS": "https://www.harting.com/en-US",
+            "BALLUFF": "https://www.balluff.com/en-in",
+            "NSK": "https://www.nsk.com/",
+            "SKF": "https://www.skf.com/group",
+            "CLARION": "https://www.clarionsafety.com",
+            "RENOLD": "https://www.renold.com/",
+            "ALLEN-BRADLEY": "https://www.rockwellautomation.com/en-us/search.html",
+            "HAMMOND": "https://www.hammondmfg.com/",
+            "PANDUIT": "https://www.panduit.com/en/",
+            "SOLBERG": "https://www.solbergmfg.com/",
+            "MELTRIC": "https://www.meltric.com/"
         }
         
         self.manufacturer_col = None
@@ -67,7 +103,21 @@ class MultiManufacturerVerifier:
             logging.error(f"Failed to initialize Chrome driver: {e}")
             raise
     
-    def load_and_filter_data(self, record_limit=20, allowed_manufacturers=None):
+    def get_manufacturer_record_count(self, df, manufacturer):
+        """Dynamically calculate record count for a specific manufacturer"""
+        if self.manufacturer_col:
+            mask = (
+                df[self.manufacturer_col]
+                .astype(str)
+                .str.replace(r"\s+", " ", regex=True)
+                .str.strip()
+                .str.upper()
+                .str.contains(manufacturer.upper(), na=False)
+            )
+            return len(df[mask])
+        return 0
+    
+    def load_and_filter_data(self, record_limit=None, allowed_manufacturers=None):
         try:
             self.df = pd.read_excel(self.excel_file_path)
             logging.info(f"Total records in file: {len(self.df)}")
@@ -94,10 +144,11 @@ class MultiManufacturerVerifier:
                 self.df = self.df[mask]
                 logging.info(f"Filtered records for specific manufacturers: {len(self.df)}")
 
-            # Limit to N records
-            self.df = self.df.head(record_limit)
+            # Limit to N records if specified
+            if record_limit:
+                self.df = self.df.head(record_limit)
 
-            # **🔧 CRITICAL FIX: Reset index to avoid out-of-bounds errors**
+            # Reset index to avoid out-of-bounds errors
             print(f"📊 Before index reset: Index range {self.df.index.min()} to {self.df.index.max()}")
             self.df.reset_index(drop=True, inplace=True)
             print(f"📊 After index reset: Index range {self.df.index.min()} to {self.df.index.max()}")
@@ -113,7 +164,6 @@ class MultiManufacturerVerifier:
         except Exception as e:
             logging.error(f"Error loading data: {e}")
             return False
-
             
     def detect_columns(self):
         """Detect all required columns"""
@@ -149,15 +199,15 @@ class MultiManufacturerVerifier:
         if not self.manufacturer_col and len(self.df.columns) > 8:
             self.manufacturer_col = self.df.columns[8]
         if not self.validated_col and len(self.df.columns) > 9:
-            self.validated_col = self.df.columns
+            self.validated_col = self.df.columns[9]
         if not self.proposed_item_col and len(self.df.columns) > 7:
-            self.proposed_item_col = self.df.columns
+            self.proposed_item_col = self.df.columns[7]
         if not self.item_id_cols and len(self.df.columns) > 3:
-            self.item_id_cols = [self.df.columns, self.df.columns[1]]
+            self.item_id_cols = [self.df.columns[3], self.df.columns[1]]
         if not self.object_name_col and len(self.df.columns) > 1:
             self.object_name_col = self.df.columns[1]
         if not self.proposed_manuf_name_col and len(self.df.columns) > 11:
-            self.proposed_manuf_name_col = str(self.df.columns).replace('\n', ' ').strip()
+            self.proposed_manuf_name_col = str(self.df.columns[11]).replace('\n', ' ').strip()
 
         print(f"\n= DETECTED COLUMNS =")
         print(f"Manufacturer column: {self.manufacturer_col}")
@@ -177,8 +227,8 @@ class MultiManufacturerVerifier:
             'Verification_Step',
             'Google Manuf Item ID',
             'Found Item Id using Text',
-            'Found Item Id using OpenAI',  # New OpenAI column
-            'Search_URL_found using OpenAI',  # New OpenAI column
+            'Found Item Id using OpenAI',
+            'Search_URL_found using OpenAI',
             'Search_URL'
         ]
 
@@ -186,7 +236,7 @@ class MultiManufacturerVerifier:
             if col not in self.df.columns:
                 self.df[col] = ''
 
-    # OpenAI Batch Processing Methods
+    # OpenAI Batch Processing Methods with Rate Limiting
     def create_batch_query_for_manufacturing(self, batch_records):
         """Create batch query for OpenAI with manufacturing component data"""
         print(f"🤖 Creating OpenAI batch prompt for {len(batch_records)} records")
@@ -243,7 +293,7 @@ Search official manufacturer websites only. If information cannot be verified, u
         return prompt
 
     def call_openai_api(self, prompt, retries=3):
-        """Call OpenAI API with the batch prompt"""
+        """Call OpenAI API with rate limiting and enhanced error handling"""
         if not self.openai_api_key:
             logging.error("OpenAI API key not found. Please set OPENAI_API_KEY environment variable.")
             return {"success": False, "error": "API key not found", "content": ""}
@@ -284,14 +334,22 @@ Search official manufacturer websites only. If information cannot be verified, u
                 )
                 
                 if response.status_code == 429:
-                    logging.warning("Rate-limited, sleeping 60 seconds...")
-                    print("⏳ Rate limited, waiting 60 seconds...")
-                    time.sleep(60)
+                    # Exponential backoff for rate limits
+                    wait_time = min(RATE_LIMIT_BACKOFF_SECONDS * (2 ** attempt), 300)  # Max 5 minutes
+                    logging.warning(f"Rate-limited, sleeping {wait_time} seconds (attempt {attempt + 1})")
+                    print(f"⏳ Rate limited, waiting {wait_time} seconds... (attempt {attempt + 1})")
+                    time.sleep(wait_time)
                     continue
                     
                 response.raise_for_status()
                 content = response.json()["choices"][0]["message"]["content"]
                 print(f"✅ OpenAI API call successful, response length: {len(content)} chars")
+                
+                # Rate limiting delay after successful call
+                if API_CALL_DELAY_SECONDS > 0:
+                    print(f"⏱️ Waiting {API_CALL_DELAY_SECONDS} seconds before next API call...")
+                    time.sleep(API_CALL_DELAY_SECONDS)
+                
                 return {"success": True, "content": content}
                 
             except requests.exceptions.RequestException as e:
@@ -398,8 +456,7 @@ Search official manufacturer websites only. If information cannot be verified, u
 
     def add_to_openai_queue(self, index, row):
         """Add record to OpenAI processing queue with validation"""
-
-        # **FIX: Validate index before adding to queue**
+        # Validate index before adding to queue
         if index >= len(self.df):
             print(f"⚠️ Warning: Skipping index {index} - out of bounds for dataframe length {len(self.df)}")
             return
@@ -414,14 +471,14 @@ Search official manufacturer websites only. If information cannot be verified, u
         self.openai_queue.append(record_data)
         print(f"   📥 Added record {index + 1} to OpenAI queue (Queue size: {len(self.openai_queue)})")
 
-    
     def process_openai_queue(self):
-        """Process all records in OpenAI queue in batches"""
+        """Process all records in OpenAI queue in batches with rate limiting"""
         if not self.openai_queue:
             return
 
         print(f"\n🤖 Processing OpenAI queue with {len(self.openai_queue)} records")
         print(f"📦 Batch size: {OPENAI_BATCH_SIZE}")
+        print(f"⏱️ API delay: {API_CALL_DELAY_SECONDS} seconds between calls")
         
         while self.openai_queue:
             # Take a batch from the queue
@@ -436,8 +493,9 @@ Search official manufacturer websites only. If information cannot be verified, u
             # Add failed records to Step 5 queue
             self.step5_queue.extend(failed_records)
             
-            # Short delay between batches
-            if self.openai_queue:  # Only sleep if more batches to process
+            # Additional delay between batches if more to process
+            if self.openai_queue:
+                print(f"⏳ Brief pause between batches...")
                 time.sleep(2)
         
         print(f"✅ OpenAI queue processing complete. {len(self.step5_queue)} records queued for Step 5")
@@ -453,7 +511,7 @@ Search official manufacturer websites only. If information cannot be verified, u
             index = record_data["index"]
             print(f"\n📋 Step 5: Processing record {index + 1} (Google search)")
 
-            # **FIX: Add bounds checking**
+            # Add bounds checking
             if index >= len(self.df):
                 print(f"⚠️ Warning: Index {index} out of bounds for dataframe length {len(self.df)}")
                 print(f"❌ Record {index + 1}: Skipped due to index error")
@@ -515,8 +573,7 @@ Search official manufacturer websites only. If information cannot be verified, u
 
         print(f"✅ Step 5 queue processing complete")
 
-
-    # Keep all existing methods (get_manufacturer_item_id, get_proposed_item_id, etc.)
+    # Keep all existing helper methods
     def get_manufacturer_item_id(self, row):
         for col in self.item_id_cols:
             if col in row.index:
@@ -553,15 +610,15 @@ Search official manufacturer websites only. If information cannot be verified, u
         return ""
 
     def extract_keywords_from_object_name(self, object_name):
-            if not object_name:
-                return []
-            keywords = re.findall(r'#([^\s#]+)', object_name)
-            cleaned_keywords = []
-            for keyword in keywords:
-                cleaned = re.sub(r'[^\w\-]', '', keyword)
-                if cleaned and len(cleaned) > 2:
-                    cleaned_keywords.append(cleaned)
-            return cleaned_keywords        
+        if not object_name:
+            return []
+        keywords = re.findall(r'#([^\s#]+)', object_name)
+        cleaned_keywords = []
+        for keyword in keywords:
+            cleaned = re.sub(r'[^\w\-]', '', keyword)
+            if cleaned and len(cleaned) > 2:
+                cleaned_keywords.append(cleaned)
+        return cleaned_keywords        
 
     def extract_product_id_from_url(self, url):
         if not url:
@@ -609,58 +666,90 @@ Search official manufacturer websites only. If information cannot be verified, u
 
     def search_manufacturer_website(self, manufacturer_name, search_term):
         if manufacturer_name.upper() not in self.manufacturer_websites:
+            logging.warning(f"No website configured for manufacturer: {manufacturer_name}")
             return None
 
         website_url = self.manufacturer_websites[manufacturer_name.upper()]
 
         try:
-            print(f"🌐 Loading {manufacturer_name} website...")
-
-            # **🔧 Add timeout to page load**
-            self.driver.set_page_load_timeout(15)  # 15-second timeout
+            logging.info(f"Searching {manufacturer_name} website for: {search_term}")
             self.driver.get(website_url)
-            time.sleep(2)  # Reduced from 4 seconds
+            time.sleep(4)
 
             search_selectors = [
                 "input[name='search']",
                 "input[type='search']", 
                 "input[placeholder*='search' i]",
+                "input[placeholder*='Search' i]",
+                "input[placeholder*='part' i]",
+                "input[placeholder*='product' i]",
                 "#search-box",
-                "#search"
+                "#search",
+                ".search-input",
+                ".search-field",
+                "[aria-label*='search' i]",
+                "[id*='search' i]",
+                "[class*='search' i] input",
+                "input[class*='search' i]"
             ]
 
             search_box = None
             for selector in search_selectors:
                 try:
-                    # **🔧 Shorter timeout for element search**
-                    search_box = WebDriverWait(self.driver, 3).until(
+                    element = WebDriverWait(self.driver, 6).until(
                         EC.element_to_be_clickable((By.CSS_SELECTOR, selector))
                     )
-                    if search_box.is_enabled() and search_box.is_displayed():
+
+                    if element.is_enabled() and element.is_displayed():
+                        self.driver.execute_script("arguments[0].scrollIntoView(true);", element)
+                        time.sleep(1)
+                        self.driver.execute_script("arguments[0].focus();", element)
+                        time.sleep(0.5)
+                        search_box = element
+                        logging.info(f"Found and prepared search box using: {selector}")
                         break
-                except Exception:
+                except Exception as e:
+                    logging.debug(f"Selector {selector} failed: {e}")
                     continue
 
             if not search_box:
-                print(f"⚠️ No search box found on {manufacturer_name} website")
+                logging.warning(f"No interactable search box found on {manufacturer_name} website")
                 return None
 
-            # **🔧 Protected search interaction**
             try:
-                search_box.clear()
-                search_box.send_keys(search_term)
-                search_box.send_keys(Keys.RETURN)
-                time.sleep(3)  # Reduced from 5 seconds
-            except Exception as e:
-                print(f"⚠️ Search interaction failed: {e}")
-                return None
+                self.driver.execute_script("arguments[0].value = '';", search_box)
+                time.sleep(0.5)
 
-            # Check results quickly
+                try:
+                    search_box.clear()
+                    search_box.send_keys(search_term)
+                except:
+                    self.driver.execute_script(f"arguments[0].value = '{search_term}';", search_box)
+
+                time.sleep(1)
+
+                try:
+                    search_box.send_keys(Keys.RETURN)
+                except:
+                    try:
+                        search_btn = self.driver.find_element(By.CSS_SELECTOR, "button[type='submit'], .search-button, .search-btn")
+                        search_btn.click()
+                    except:
+                        self.driver.execute_script("arguments[0].dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter'}));", search_box)
+
+                time.sleep(5)
+
+            except Exception as e:
+                logging.warning(f"Error performing search interaction: {e}")
+
             current_url = self.driver.current_url
-            if search_term.lower() in self.driver.page_source.lower():
+            page_source = self.driver.page_source.lower()
+
+            if search_term.lower() in page_source:
+                product_title = self.extract_product_title(search_term)
                 return {
                     "found": True,
-                    "title": f"{search_term} found on {manufacturer_name}",
+                    "title": product_title or f"{search_term} found on {manufacturer_name}",
                     "url": current_url,
                     "website": f"{manufacturer_name} Official Website",
                     "search_term": search_term
@@ -669,10 +758,8 @@ Search official manufacturer websites only. If information cannot be verified, u
             return None
 
         except Exception as e:
-            print(f"⚠️ Website search failed for {manufacturer_name}: {e}")
+            logging.error(f"Error searching {manufacturer_name} website: {e}")
             return None
-
-    
     
     def extract_product_title(self, search_term):
         title_selectors = [
@@ -740,7 +827,6 @@ Search official manufacturer websites only. If information cannot be verified, u
                                     if not product_id:
                                         product_id = self.extract_product_id_from_title(title, query)
                                     
-                                    # Calculate relevance score
                                     relevance_score = self.calculate_relevance_score(
                                         title, url, query, manufacturer_name, i
                                     )
@@ -759,10 +845,8 @@ Search official manufacturer websites only. If information cannot be verified, u
                 except:
                     continue
             
-            # Sort by relevance score (highest first)
             results.sort(key=lambda x: x["relevance_score"], reverse=True)
             
-            # Return the most relevant result
             if results:
                 best_result = results[0]
                 print(f"   Selected result with relevance score: {best_result['relevance_score']:.2f}")
@@ -840,58 +924,6 @@ Search official manufacturer websites only. If information cannot be verified, u
         
         return min(score, 100.0)  # Cap at 100
 
-    def search_google_fallback(self, query, manufacturer_name):
-        try:
-            search_query = query
-            if manufacturer_name:
-                search_query = f"{query} {manufacturer_name}"
-            
-            logging.info(f"Google fallback search for: {search_query}")
-            encoded_query = urllib.parse.quote_plus(search_query)
-            google_url = f"https://www.google.com/search?q={encoded_query}&num=10"
-            self.driver.get(google_url)
-            time.sleep(5)
-
-            container_selectors = [".tF2Cxc", ".g", "[data-ved]"]
-            for selector in container_selectors:
-                try:
-                    containers = self.driver.find_elements(By.CSS_SELECTOR, selector)
-                    if containers:
-                        for container in containers[:5]:
-                            try:
-                                title_elem = container.find_element(By.CSS_SELECTOR, "h3")
-                                title = title_elem.text.strip()
-                                link_elem = container.find_element(By.CSS_SELECTOR, "a")
-                                url = link_elem.get_attribute("href")
-                                
-                                if url and "google.com" not in url:
-                                    domain = self.extract_domain_name(url)
-                                    product_id = self.extract_product_id_from_url(url)
-                                    if not product_id:
-                                        product_id = self.extract_product_id_from_title(title, query)
-                                    
-                                    # Check relevance
-                                    if self.is_relevant_result(title, url, query, manufacturer_name):
-                                        return {
-                                            "found": True,
-                                            "title": title,
-                                            "url": url,
-                                            "website": domain,
-                                            "search_term": query,
-                                            "product_id": product_id
-                                        }
-                            except:
-                                continue
-                        break
-                except:
-                    continue
-            
-            return None
-
-        except Exception as e:
-            logging.error(f"Google search error: {e}")
-            return None
-
     def extract_product_id_from_title(self, title, query):
         """Extract product ID from title text using various patterns"""
         if not title:
@@ -923,15 +955,12 @@ Search official manufacturer websites only. If information cannot be verified, u
         url_lower = url.lower()
         query_lower = query.lower()
         
-        # Check if query appears in title or URL
         if query_lower in title_lower or query_lower in url_lower:
             return True
         
-        # Check if manufacturer name appears (if provided)
         if manufacturer_name and manufacturer_name.lower() in title_lower:
             return True
         
-        # Check for partial matches (at least 50% of query characters)
         if len(query) >= 4:
             query_parts = re.findall(r'[A-Z0-9]+', query.upper())
             title_parts = re.findall(r'[A-Z0-9]+', title.upper())
@@ -942,50 +971,6 @@ Search official manufacturer websites only. If information cannot be verified, u
         
         return False
 
-    def get_first_google_search_result(self, query):
-        try:
-            encoded_query = urllib.parse.quote_plus(query)
-            google_url = f"https://www.google.com/search?q={encoded_query}&num=10"
-            self.driver.get(google_url)
-            time.sleep(5)
-
-            container_selectors = [".tF2Cxc", ".g", "[data-ved]"]
-            for selector in container_selectors:
-                try:
-                    containers = self.driver.find_elements(By.CSS_SELECTOR, selector)
-                    if containers:
-                        for container in containers:
-                            try:
-                                title_elem = container.find_element(By.CSS_SELECTOR, "h3")
-                                link_elem = container.find_element(By.CSS_SELECTOR, "a")
-                                title = title_elem.text.strip()
-                                url = link_elem.get_attribute("href")
-                                
-                                if url and "google.com" not in url:
-                                    domain = self.extract_domain_name(url)
-                                    return {
-                                        "title": title,
-                                        "url": url,
-                                        "website": domain
-                                    }
-                            except:
-                                continue
-                        break
-                except:
-                    continue
-            
-            return None
-
-        except Exception as e:
-            logging.error(f"Google search error (best related): {e}")
-            return None
-
-    def try_extract_product_id_from_title(self, title):
-        matches = re.findall(r'[\w\-]{3,15}', title)
-        if matches:
-            return matches[0]
-        return None
-
     def extract_domain_name(self, url):
         try:
             domain = url.replace("https://", "").replace("http://", "").replace("www.", "")
@@ -993,7 +978,6 @@ Search official manufacturer websites only. If information cannot be verified, u
             return domain.upper() if domain else "Unknown"
         except:
             return "Unknown"
-
     
     def save_after_each_record(self):
         """Save results after each record processing"""
@@ -1003,176 +987,191 @@ Search official manufacturer websites only. If information cannot be verified, u
                 logging.info(f"Progress saved after record processing")
             except Exception as e:
                 logging.error(f"Error saving progress: {e}")
-    
+
     def process_records(self, validator_name="Sagar"):
         if self.df is None or len(self.df) == 0:
             logging.error("No data to process")
             return
-
+        
         print(f"\n📊 DATAFRAME DEBUG INFO:")
         print(f"   Length: {len(self.df)}")
         print(f"   Index range: {self.df.index.min()} to {self.df.index.max()}")
-
+        print(f"   Index type: {type(self.df.index)}")
+        print(f"   Sample indices: {list(self.df.index[:5])}")
+        
         # Initialize queues
         self.openai_queue = []
         self.step5_queue = []
-
+        
         self.setup_driver()
-
         try:
             for index, row in self.df.iterrows():
-                # **🔧 CRITICAL FIX: Wrap each record in try-catch**
-                try:
-                    print(f"\n🔍 Starting Record {index + 1}/{len(self.df)}")
-
-                    manufacturer_name = self.get_manufacturer_name(row)
-                    manufacturer_item_id = self.get_manufacturer_item_id(row)
-                    proposed_item_id = self.get_proposed_item_id(row)
-                    object_name = self.get_object_name(row)
-                    proposed_manufacturer_name = self.get_proposed_manufacturer_name(row)
-
-                    print(f"   Manufacturer: {manufacturer_name}")
-                    print(f"   Item ID: {manufacturer_item_id}")
-                    print(f"   Object Name: {object_name}")
-
-                    search_result = None
-                    verification_step = ""
-                    step2_failed = False
-                    found_item_id_using_text = ""
-
-                    # Set default values
-                    if self.validated_col:
-                        self.df.at[index, self.validated_col] = validator_name
-
-                    self.df.at[index, 'Manufacturer Item Id Verified'] = "NO"
-                    self.df.at[index, 'Proposed Manuf Item Id Verified'] = "NO"
-                    self.df.at[index, 'Found Item Id using Text'] = ""
-                    self.df.at[index, 'Found Item Id using OpenAI'] = ""
-                    self.df.at[index, 'Search_URL_found using OpenAI'] = ""
-
-                    # Step 1: Manufacturer Website Search
-                    print(f"📋 Step 1: Processing...")
-                    try:
-                        if manufacturer_item_id and manufacturer_name:
-                            search_result = self.search_manufacturer_website(manufacturer_name, manufacturer_item_id)
-                            if search_result:
-                                self.df.at[index, 'Manufacturer Item Id Verified'] = "YES"
-                                verification_step = "Step 1: Manufacturer Item ID"
-                                print(f"✅ Step 1: Success")
-                            else:
-                                print(f"❌ Step 1: Not found")
-                    except Exception as e:
-                        print(f"⚠️ Step 1 failed: {e}")
-                        search_result = None
-
-                    # Step 2: Proposed Item ID
-                    print(f"📋 Step 2: Processing...")
-                    try:
-                        if not search_result and proposed_item_id and proposed_item_id != manufacturer_item_id:
-                            manuf_for_proposed_search = proposed_manufacturer_name if proposed_manufacturer_name else manufacturer_name
-                            if manuf_for_proposed_search:
-                                search_result = self.search_manufacturer_website(manuf_for_proposed_search, proposed_item_id)
-
-                            if search_result:
-                                self.df.at[index, 'Proposed Manuf Item Id Verified'] = "YES"
-                                verification_step = "Step 2: Proposed Item ID"
-                                print(f"✅ Step 2: Success")
-                            else:
-                                step2_failed = True
-                                print(f"❌ Step 2: Not found")
-                    except Exception as e:
-                        print(f"⚠️ Step 2 failed: {e}")
-                        step2_failed = True
-
-                    # Step 3: Text Search
-                    print(f"📋 Step 3: Processing...")
-                    try:
-                        if not search_result and step2_failed and manufacturer_name:
-                            # Try Step 3 variations with timeout protection
-                            step3_attempts = [
-                                (f"{manufacturer_item_id} specifications datasheet", manufacturer_item_id),
-                                (f"{object_name} specifications datasheet", object_name),
-                                (f"{object_name} {manufacturer_item_id} specifications datasheet", f"{object_name} {manufacturer_item_id}")
-                            ]
-
-                            for search_term, found_text in step3_attempts:
-                                if search_result:
-                                    break
-                                if search_term and found_text:
-                                    step3_result = self.search_manufacturer_website(manufacturer_name, search_term)
-                                    if step3_result:
-                                        search_result = step3_result
-                                        verification_step = "Step 3: Text Search"
-                                        found_item_id_using_text = found_text
-                                        print(f"✅ Step 3: Success with {found_text}")
-                                        break
-                                    
-                            if not search_result:
-                                print(f"❌ Step 3: Not found")
-                    except Exception as e:
-                        print(f"⚠️ Step 3 failed: {e}")
-
-                    # Step 4: Queue for OpenAI
-                    if not search_result:
-                        print(f"📋 Step 4: Adding to OpenAI queue")
-                        self.add_to_openai_queue(index, row)
-
-                    # Update results for successful steps 1-3
-                    if search_result and search_result.get("found"):
-                        try:
-                            self.df.at[index, 'Website_Verified'] = search_result.get("website", "")
-                            self.df.at[index, 'Search_URL'] = search_result.get("url", "")
-                            self.df.at[index, 'Verification_Step'] = verification_step
-                            print(f"✅ Record {index + 1}: Successfully verified")
-                        except Exception as e:
-                            print(f"⚠️ Error updating results: {e}")
-
-                    # Store text search results
-                    self.df.at[index, 'Found Item Id using Text'] = found_item_id_using_text
-
-                except Exception as record_error:
-                    # **🔧 CRITICAL: Catch any record-level errors and continue**
-                    print(f"❌ ERROR in Record {index + 1}: {record_error}")
-                    logging.error(f"Record {index + 1} failed: {record_error}")
-
-                    # Set basic failure info and continue
-                    try:
-                        self.df.at[index, 'Verification_Step'] = "Processing Error"
-                        if self.validated_col:
-                            self.df.at[index, self.validated_col] = validator_name
-                    except:
-                        pass  # Don't let dataframe update errors stop the loop
+                logging.info(f"Processing record {index + 1}/{len(self.df)}")
+                
+                manufacturer_name = self.get_manufacturer_name(row)
+                manufacturer_item_id = self.get_manufacturer_item_id(row)
+                proposed_item_id = self.get_proposed_item_id(row)
+                object_name = self.get_object_name(row)
+                proposed_manufacturer_name = self.get_proposed_manufacturer_name(row)
+                
+                print(f"\n🔍 Processing Record {index + 1}:")
+                print(f"   Manufacturer: {manufacturer_name}")
+                print(f"   Manufacturer Item ID: {manufacturer_item_id}")
+                print(f"   Proposed Item ID: {proposed_item_id}")
+                print(f"   Object Name: {object_name}")
+                
+                search_result = None
+                verification_step = ""
+                step2_failed = False
+                found_item_id_using_text = ""
+                
+                # Always set Validated column for all processed records
+                if self.validated_col:
+                    self.df.at[index, self.validated_col] = validator_name
+                
+                self.df.at[index, 'Manufacturer Item Id Verified'] = "NO"
+                self.df.at[index, 'Proposed Manuf Item Id Verified'] = "NO"
+                self.df.at[index, 'Found Item Id using Text'] = ""
+                self.df.at[index, 'Found Item Id using OpenAI'] = ""
+                self.df.at[index, 'Search_URL_found using OpenAI'] = ""
+                
+                # Step 1: Manufacturer Item ID
+                if manufacturer_item_id and manufacturer_name:
+                    print(f"📋 Step 1: Searching for Manufacturer Item ID: {manufacturer_item_id}")
+                    search_result = self.search_manufacturer_website(manufacturer_name, manufacturer_item_id)
+                    if search_result:
+                        self.df.at[index, 'Manufacturer Item Id Verified'] = "YES"
+                        verification_step = "Step 1: Manufacturer Item ID"
+                        print(f"✅ Step 1: Found {manufacturer_item_id} on {manufacturer_name} website")
+                
+                # Step 2: Proposed Item ID
+                if not search_result and proposed_item_id and proposed_item_id != manufacturer_item_id:
+                    print(f"📋 Step 2: Searching for Proposed Item ID: {proposed_item_id}")
+                    manuf_for_proposed_search = proposed_manufacturer_name if proposed_manufacturer_name else manufacturer_name
+                    if manuf_for_proposed_search:
+                        search_result = self.search_manufacturer_website(manuf_for_proposed_search, proposed_item_id)
                     
-                finally:
-                    # **🔧 ALWAYS execute this regardless of success/failure**
-                    try:
-                        self.save_after_each_record()
-                        print(f"💾 Record {index + 1} completed and saved")
-                    except Exception as save_error:
-                        print(f"⚠️ Save error for record {index + 1}: {save_error}")
+                    if search_result:
+                        self.df.at[index, 'Proposed Manuf Item Id Verified'] = "YES"
+                        verification_step = "Step 2: Proposed Item ID"
+                        print(f"✅ Step 2: Found {proposed_item_id} on {manuf_for_proposed_search} website")
+                    else:
+                        step2_failed = True
+                        print(f"❌ Step 2: Failed to find {proposed_item_id}")
+                
+                # Step 3: Manufacturer Site Text Search (only if Step 2 failed)
+                if not search_result and step2_failed and manufacturer_name:
+                    print(f"📋 Step 3: Manufacturer Site Text Search (Step 2 failed)")
+                    
+                    # First: manufacturer_item_id + text
+                    if manufacturer_item_id:
+                        search_term = f"{manufacturer_item_id} specifications datasheet"
+                        print(f"   Step 3a: Searching for: {search_term}")
+                        step3_result = self.search_manufacturer_website(manufacturer_name, search_term)
+                        if step3_result:
+                            search_result = step3_result
+                            verification_step = "Step 3: Manufacturer Item ID + Text"
+                            found_item_id_using_text = manufacturer_item_id
+                            print(f"✅ Step 3a: Found with specifications text")
+                    
+                    # Second: Object Name + text
+                    if not search_result and object_name:
+                        search_term = f"{object_name} specifications datasheet"
+                        print(f"   Step 3b: Searching for: {search_term}")
+                        step3_result = self.search_manufacturer_website(manufacturer_name, search_term)
+                        if step3_result:
+                            search_result = step3_result
+                            verification_step = "Step 3: Object Name + Text"
+                            found_item_id_using_text = object_name
+                            print(f"✅ Step 3b: Found with object name + text")
+                    
+                    # Third: Object Name + Manufacturer Item ID + text
+                    if not search_result and object_name and manufacturer_item_id:
+                        search_term = f"{object_name} {manufacturer_item_id} specifications datasheet"
+                        print(f"   Step 3c: Searching for: {search_term}")
+                        step3_result = self.search_manufacturer_website(manufacturer_name, search_term)
+                        if step3_result:
+                            search_result = step3_result
+                            verification_step = "Step 3: Object Name + Item ID + Text"
+                            found_item_id_using_text = f"{object_name} {manufacturer_item_id}"
+                            print(f"✅ Step 3c: Found with combined search + text")
+                
+                # Step 4: OpenAI Batch Processing (Queue records that failed Steps 1-3)
+                if not search_result:
+                    print(f"📋 Step 4: Adding to OpenAI queue for batch processing")
+                    self.add_to_openai_queue(index, row)
+                
+                # Update results for successful steps 1-3
+                if search_result and search_result.get("found"):
+                    if not self.df.at[index, 'Website_Verified']:
+                        self.df.at[index, 'Website_Verified'] = search_result.get("website", "")
+                    if not self.df.at[index, 'Search_URL']:
+                        self.df.at[index, 'Search_URL'] = search_result.get("url", "")
+                    
+                    # Extract product ID if available
+                    extracted_id = self.extract_product_id_from_url(search_result.get("url", ""))
+                    if extracted_id:
+                        self.df.at[index, 'Google Manuf Item ID'] = extracted_id
+                    elif search_result.get("product_id"):
+                        self.df.at[index, 'Google Manuf Item ID'] = search_result.get("product_id", "")
+                    
+                    self.df.at[index, 'Verification_Step'] = verification_step
+                    print(f"✅ Record {index + 1}: Verified successfully in Steps 1-3")
+                
+                # Store found item id using text
+                self.df.at[index, 'Found Item Id using Text'] = found_item_id_using_text
+                
+                # Save after each record
+                self.save_after_each_record()
+                print(f"💾 Progress saved after record {index + 1}")
+                
+                time.sleep(1)
 
-                    # **🔧 ALWAYS move to next record**
-                    print(f"➡️ Moving to next record...\n")
-
-            # Continue with OpenAI and Step 5 processing...
+            # Process OpenAI queue in batches
             print(f"\n🤖 STEP 4: PROCESSING OPENAI QUEUE")
             self.process_openai_queue()
-
-            print(f"\n🔍 STEP 5: PROCESSING GOOGLE SEARCH QUEUE") 
+            
+            # Save after OpenAI processing
+            self.save_after_each_record()
+            print(f"💾 Progress saved after OpenAI processing")
+            
+            # Process Step 5 queue (records that failed OpenAI)
+            print(f"\n🔍 STEP 5: PROCESSING GOOGLE SEARCH QUEUE")
             self.process_step5_queue()
+            
+            # Final save
+            self.save_after_each_record()
+            print(f"💾 Final progress saved")
 
         except KeyboardInterrupt:
-            print("\n⚠️ Process interrupted by user")
+            print("\n⚠️  KeyboardInterrupt detected (Ctrl+C pressed)")
+            print("🛑 Stopping process and saving all processed data...")
+            
+            # Process any remaining queued records before stopping
+            if self.openai_queue:
+                print("🤖 Processing remaining OpenAI queue...")
+                self.process_openai_queue()
+            
+            if self.step5_queue:
+                print("🔍 Processing remaining Step 5 queue...")
+                self.process_step5_queue()
+            
             self.save_results()
+            print("✅ Data saved successfully. Process stopped by user.")
+            return
+            
         except Exception as e:
-            print(f"\n❌ Unexpected error: {e}")
+            logging.error(f"Error in processing: {e}")
+            import traceback
+            traceback.print_exc()
+            print("🛑 Unexpected error occurred. Saving processed data...")
             self.save_results()
+            
         finally:
             if self.driver:
                 self.driver.quit()
-                print("🔚 Browser closed")
+                print("🔚 Browser driver closed.")
 
-        
     def save_results(self, output_file_path=None):
         if output_file_path is None:
             if self.output_file_path:
@@ -1189,7 +1188,7 @@ Search official manufacturer websites only. If information cannot be verified, u
             verified_records = len(self.df[self.df['Website_Verified'].notna() & (self.df['Website_Verified'] != '')])
             openai_records = len(self.df[self.df['Found Item Id using OpenAI'].notna() & (self.df['Found Item Id using OpenAI'] != '')])
 
-            print("\n= MULTI-MANUFACTURER VERIFICATION SUMMARY =")
+            print("\n= VERIFICATION SUMMARY =")
             print(f"📊 Total records: {total_records}")
             print(f"🔄 Records processed: {processed_records}")
             print(f"✅ Successfully verified: {verified_records}")
@@ -1212,10 +1211,206 @@ Search official manufacturer websites only. If information cannot be verified, u
         except Exception as e:
             logging.error(f"Error saving results: {e}")
 
+    # NEW: Multi-manufacturer processing methods
+    def process_multiple_manufacturers(self, manufacturers_array, record_limit_per_manufacturer=None, validator_name="Sagar"):
+        """Process multiple manufacturers sequentially"""
+        print(f"\n🏭 MULTI-MANUFACTURER PROCESSING INITIATED")
+        print(f"📋 Manufacturers to process: {manufacturers_array}")
+        print(f"📊 Max records per manufacturer: {record_limit_per_manufacturer or 'ALL'}")
+        print(f"⚡ API delay: {API_CALL_DELAY_SECONDS} seconds between OpenAI calls")
+        print(f"📦 OpenAI batch size: {OPENAI_BATCH_SIZE}")
+        
+        # Initialize overall tracking
+        self.overall_stats = {
+            'total_manufacturers': len(manufacturers_array),
+            'completed_manufacturers': 0,
+            'total_records_processed': 0,
+            'total_successful_verifications': 0,
+            'start_time': time.time(),
+            'manufacturer_results': []
+        }
+        
+        # Load master dataframe once
+        master_df = pd.read_excel(self.excel_file_path)
+        print(f"✅ Loaded {len(master_df):,} total records from Excel")
+        
+        # Detect manufacturer column from master dataframe
+        for col in master_df.columns:
+            col_clean = str(col).replace('\n', ' ').strip().lower()
+            if 'manufacturer' in col_clean and 'name' in col_clean:
+                self.manufacturer_col = col
+                break
+        
+        # Process each manufacturer
+        for idx, manufacturer in enumerate(manufacturers_array, 1):
+            print(f"\n" + "="*80)
+            print(f"🏭 PROCESSING MANUFACTURER {idx}/{len(manufacturers_array)}: {manufacturer}")
+            print(f"="*80)
+            
+            # Get dynamic record count for this manufacturer
+            total_records_for_manuf = self.get_manufacturer_record_count(master_df, manufacturer)
+            
+            if total_records_for_manuf == 0:
+                print(f"⚠️ No records found for manufacturer: {manufacturer}")
+                self.overall_stats['manufacturer_results'].append({
+                    'manufacturer': manufacturer,
+                    'total_records': 0,
+                    'processed_records': 0,
+                    'successful_verifications': 0,
+                    'processing_time': 0,
+                    'output_file': None,
+                    'status': 'NO_DATA'
+                })
+                continue
+            
+            print(f"📊 Found {total_records_for_manuf:,} records for {manufacturer}")
+            
+            # Apply record limit if specified
+            records_to_process = total_records_for_manuf
+            if record_limit_per_manufacturer and record_limit_per_manufacturer < total_records_for_manuf:
+                records_to_process = record_limit_per_manufacturer
+                print(f"🔒 Limited to {records_to_process:,} records per manufacturer setting")
+            
+            # Process this manufacturer
+            try:
+                manufacturer_start_time = time.time()
+                
+                # Generate output filename for this manufacturer
+                timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+                output_file = f"{manufacturer}_{timestamp}_verified.xlsx"
+                self.output_file_path = output_file
+                
+                # Load and filter data for this specific manufacturer
+                success = self.load_and_filter_data(
+                    record_limit=records_to_process, 
+                    allowed_manufacturers=[manufacturer]
+                )
+                
+                if success and len(self.df) > 0:
+                    print(f"🎯 Processing {len(self.df):,} records for {manufacturer}")
+                    
+                    # Process records for this manufacturer
+                    self.process_records(validator_name=validator_name)
+                    
+                    manufacturer_processing_time = time.time() - manufacturer_start_time
+                    
+                    # Calculate success metrics
+                    total_processed = len(self.df)
+                    verified_records = len(self.df[self.df['Website_Verified'].notna() & (self.df['Website_Verified'] != '')])
+                    success_rate = (verified_records / total_processed * 100) if total_processed > 0 else 0
+                    
+                    # Update overall statistics
+                    self.overall_stats['completed_manufacturers'] += 1
+                    self.overall_stats['total_records_processed'] += total_processed
+                    self.overall_stats['total_successful_verifications'] += verified_records
+                    
+                    # Store manufacturer-specific results
+                    self.overall_stats['manufacturer_results'].append({
+                        'manufacturer': manufacturer,
+                        'total_records': total_records_for_manuf,
+                        'processed_records': total_processed,
+                        'successful_verifications': verified_records,
+                        'success_rate': success_rate,
+                        'processing_time': manufacturer_processing_time,
+                        'output_file': output_file,
+                        'status': 'COMPLETED'
+                    })
+                    
+                    # Save final results for this manufacturer
+                    self.save_results(output_file)
+                    
+                    print(f"✅ {manufacturer} processing completed successfully!")
+                    print(f"📄 Output file: {output_file}")
+                    print(f"📊 Processed: {total_processed:,} records")
+                    print(f"✅ Verified: {verified_records:,} records")
+                    print(f"📈 Success rate: {success_rate:.1f}%")
+                    print(f"⏱️ Time: {manufacturer_processing_time/60:.1f} minutes")
+                    
+                else:
+                    print(f"❌ No data loaded for {manufacturer}")
+                    self.overall_stats['manufacturer_results'].append({
+                        'manufacturer': manufacturer,
+                        'total_records': total_records_for_manuf,
+                        'processed_records': 0,
+                        'successful_verifications': 0,
+                        'processing_time': 0,
+                        'output_file': None,
+                        'status': 'NO_DATA'
+                    })
+                
+                # Progress update
+                progress = (idx / len(manufacturers_array)) * 100
+                elapsed_time = time.time() - self.overall_stats['start_time']
+                print(f"📈 Overall progress: {progress:.1f}% ({idx}/{len(manufacturers_array)} manufacturers)")
+                print(f"⏱️ Total elapsed time: {elapsed_time/60:.1f} minutes")
+                
+                # Brief pause between manufacturers
+                if idx < len(manufacturers_array):
+                    print("⏳ Brief pause before next manufacturer...")
+                    time.sleep(5)
+                    
+            except Exception as e:
+                print(f"❌ Error processing {manufacturer}: {e}")
+                logging.error(f"Error processing manufacturer {manufacturer}: {e}")
+                self.overall_stats['manufacturer_results'].append({
+                    'manufacturer': manufacturer,
+                    'total_records': total_records_for_manuf,
+                    'processed_records': 0,
+                    'successful_verifications': 0,
+                    'processing_time': 0,
+                    'output_file': None,
+                    'status': 'ERROR',
+                    'error': str(e)
+                })
+        
+        # Final summary
+        self.print_final_summary()
+        return self.overall_stats
+
+    def print_final_summary(self):
+        """Print comprehensive final summary"""
+        total_time = time.time() - self.overall_stats['start_time']
+        
+        print(f"\n" + "="*100)
+        print(f"🎉 MULTI-MANUFACTURER PROCESSING COMPLETED!")
+        print(f"="*100)
+        
+        print(f"📊 OVERALL STATISTICS:")
+        print(f"   🏭 Total manufacturers: {self.overall_stats['total_manufacturers']}")
+        print(f"   ✅ Successfully completed: {self.overall_stats['completed_manufacturers']}")
+        print(f"   📋 Total records processed: {self.overall_stats['total_records_processed']:,}")
+        print(f"   🎯 Total successful verifications: {self.overall_stats['total_successful_verifications']:,}")
+        
+        if self.overall_stats['total_records_processed'] > 0:
+            overall_success_rate = (self.overall_stats['total_successful_verifications'] / 
+                                  self.overall_stats['total_records_processed']) * 100
+            print(f"   📈 Overall success rate: {overall_success_rate:.1f}%")
+        
+        print(f"   ⏱️ Total processing time: {total_time/60:.1f} minutes")
+        print(f"   ⚡ API delay setting: {API_CALL_DELAY_SECONDS} seconds")
+        print(f"   📦 OpenAI batch size: {OPENAI_BATCH_SIZE}")
+        
+        print(f"\n📋 MANUFACTURER-BY-MANUFACTURER RESULTS:")
+        print(f"{'Manufacturer':<20} {'Status':<10} {'Records':<8} {'Verified':<8} {'Rate':<6} {'Time':<8} {'Output File'}")
+        print("-" * 100)
+        
+        for result in self.overall_stats['manufacturer_results']:
+            status = result['status']
+            records = f"{result['processed_records']:,}"
+            verified = f"{result['successful_verifications']:,}"
+            rate = f"{result.get('success_rate', 0):.1f}%" if result['processed_records'] > 0 else "N/A"
+            time_str = f"{result['processing_time']/60:.1f}m"
+            output = result.get('output_file', 'N/A')[:25] + "..." if result.get('output_file') and len(result.get('output_file', '')) > 25 else result.get('output_file', 'N/A')
+            
+            print(f"{result['manufacturer']:<20} {status:<10} {records:<8} {verified:<8} {rate:<6} {time_str:<8} {output}")
+        
+        print(f"\n🎯 All output files are saved in the current directory")
+        print(f"📝 Check the log for detailed processing information")
+        print("="*100)
+
 def main():
     EXCEL_FILE_PATH = "COTs Data Cleanup - 2025 R1.xlsx"
-    OUTPUT_FILE_PATH = "multi_manufacturer_verified_results.xlsx"
-
+    
     print("🚀 Starting Multi-Manufacturer Verification Process with OpenAI Integration...")
     print("📋 5-Step Verification Process:")
     print("   Step 1: Check Manufacturer Item ID on official websites")
@@ -1226,31 +1421,40 @@ def main():
     print("   🔄 Auto-save: Progress saved after each step")
     print("   ⚡ Interrupt: Press Ctrl+C to stop and save all processed data")
     print(f"   🤖 OpenAI batch size: {OPENAI_BATCH_SIZE}")
+    print(f"   ⏱️ API delay: {API_CALL_DELAY_SECONDS} seconds between OpenAI calls")
 
     verifier = MultiManufacturerVerifier(EXCEL_FILE_PATH)
-    verifier.output_file_path = OUTPUT_FILE_PATH
 
-    # Configure your settings here:
-    allowed_manufacturers = ["NSK","GRANT","HELUKABEL","MOELLER ELECTRIC","ILME","FERRAZ SHAWMUT"]
-
-    record_limit = 100
+    # 🔧 CONFIGURATION
+    manufacturers_array = MANUFACTURERS_ARRAY
+    record_limit_per_manufacturer = None  # Set to None for all records
     validator_name = "Sagar"
 
     print(f"\n📋 Configuration:")
-    print(f"   Allowed Manufacturers: {allowed_manufacturers}")
-    print(f"   Record Limit: {record_limit}")
+    print(f"   Manufacturers: {len(manufacturers_array)} total")
+    print(f"   Manufacturers list: {manufacturers_array}")
+    print(f"   Record Limit per Manufacturer: {record_limit_per_manufacturer or 'ALL'}")
     print(f"   Validator Name: {validator_name}")
-    print(f"   Output File: {OUTPUT_FILE_PATH}")
     print(f"   OpenAI Batch Size: {OPENAI_BATCH_SIZE}")
+    print(f"   API Call Delay: {API_CALL_DELAY_SECONDS} seconds")
 
-    if verifier.load_and_filter_data(record_limit=record_limit, allowed_manufacturers=allowed_manufacturers):
-        print(f"\n✅ Found {len(verifier.df)} records to process")
-        print("🔄 Starting processing with OpenAI integration...")
-        verifier.process_records(validator_name=validator_name)
-        print("\n🎉 Processing completed successfully!")
-        verifier.save_results(OUTPUT_FILE_PATH)
+    # Confirm before starting
+    if input(f"\n🚀 Start multi-manufacturer processing for {len(manufacturers_array)} manufacturers? (y/N): ").lower() != "y":
+        print("❌ Processing cancelled by user")
+        return
+
+    # Process all manufacturers
+    final_results = verifier.process_multiple_manufacturers(
+        manufacturers_array=manufacturers_array,
+        record_limit_per_manufacturer=record_limit_per_manufacturer,
+        validator_name=validator_name
+    )
+    
+    if final_results:
+        print(f"\n🎉 Multi-manufacturer processing completed!")
+        print(f"📊 Check the summary above for detailed results")
     else:
-        print("❌ Error loading data or no records found")
+        print("❌ Multi-manufacturer processing failed")
 
 if __name__ == "__main__":
     main()

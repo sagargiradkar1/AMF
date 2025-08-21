@@ -1,0 +1,3 @@
+2025-08-21 15:23:55,783 - INFO - Using manufacturer column: 'Manufacturer Item Name'
+2025-08-21 15:23:56,167 - INFO - Filtered records for manufacturers ['INTERROLL']: 13
+2025-08-21 15:23:57,854 - WARNING - Rate-limited, sleeping 60 seconds (attempt 1)

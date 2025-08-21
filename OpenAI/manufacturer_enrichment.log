@@ -1,0 +1,8 @@
+2025-08-21 12:02:11,720 - INFO - Using manufacturer column: 'Manufacturer Item Name'
+2025-08-21 12:02:12,019 - INFO - Filtered records for manufacturers ['FERRAZ SHAWMUT']: 28
+2025-08-21 12:03:18,019 - INFO - Using manufacturer column: 'Manufacturer Item Name'
+2025-08-21 12:03:18,340 - INFO - Filtered records for manufacturers ['FERRAZ SHAWMUT']: 28
+2025-08-21 12:03:41,403 - INFO - Using manufacturer column: 'Manufacturer Item Name'
+2025-08-21 12:03:41,701 - INFO - Filtered records for manufacturers ['ILME']: 169
+2025-08-21 12:05:44,473 - INFO - Using manufacturer column: 'Manufacturer Item Name'
+2025-08-21 12:05:44,829 - INFO - Filtered records for manufacturers ['IGUS']: 1283

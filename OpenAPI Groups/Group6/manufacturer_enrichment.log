@@ -1,0 +1,17 @@
+2025-08-21 13:16:38,625 - INFO - Using manufacturer column: 'Manufacturer Item Name'
+2025-08-21 13:16:38,909 - INFO - Filtered records for manufacturers ['WEIDMULLER']: 687
+2025-08-21 13:16:39,550 - WARNING - Rate-limited, sleeping 60 seconds (attempt 1)
+2025-08-21 13:17:39,958 - WARNING - Rate-limited, sleeping 120 seconds (attempt 2)
+2025-08-21 13:19:40,346 - WARNING - Rate-limited, sleeping 240 seconds (attempt 3)
+2025-08-21 13:23:40,746 - WARNING - Rate-limited, sleeping 60 seconds (attempt 1)
+2025-08-21 13:24:41,067 - WARNING - Rate-limited, sleeping 120 seconds (attempt 2)
+2025-08-21 13:26:41,487 - WARNING - Rate-limited, sleeping 240 seconds (attempt 3)
+2025-08-21 13:30:41,889 - WARNING - Rate-limited, sleeping 60 seconds (attempt 1)
+2025-08-21 13:31:42,260 - WARNING - Rate-limited, sleeping 120 seconds (attempt 2)
+2025-08-21 13:33:42,651 - WARNING - Rate-limited, sleeping 240 seconds (attempt 3)
+2025-08-21 13:37:43,080 - WARNING - Rate-limited, sleeping 60 seconds (attempt 1)
+2025-08-21 13:38:43,449 - WARNING - Rate-limited, sleeping 120 seconds (attempt 2)
+2025-08-21 13:40:43,776 - WARNING - Rate-limited, sleeping 240 seconds (attempt 3)
+2025-08-21 13:44:44,254 - WARNING - Rate-limited, sleeping 60 seconds (attempt 1)
+2025-08-21 13:45:45,200 - WARNING - Rate-limited, sleeping 120 seconds (attempt 2)
+2025-08-21 13:47:45,592 - WARNING - Rate-limited, sleeping 240 seconds (attempt 3)

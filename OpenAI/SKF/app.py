@@ -9,8 +9,8 @@ import threading
 # ────────────────────────── GLOBAL CONFIGURATION ─────────────────────────
 
 
-BATCH_SIZE = 15  # OpenAI API batch size (multiple records per API call)
-CHUNK_SIZE = 15  # Records per chunk
+BATCH_SIZE = 10  # OpenAI API batch size (multiple records per API call)
+CHUNK_SIZE = 10  # Records per chunk
 MAX_WORKERS = 1  # Sequential processing
 
 
@@ -60,6 +60,7 @@ class BatchProcessingEnricher:
         
         # Manufacturer-specific website preferences
         self.manufacturer_websites = {
+            "SKF": ["skf.com"],
             "SMC": ["smcworld.com", "smcpneumatics.com", "smc.com"],
             "FESTO": ["festo.com", "festo.de"],
             "IGUS": ["igus.com", "igus.de"],
@@ -705,8 +706,8 @@ def main():
     API_KEY = os.getenv("OPENAI_API_KEY")  # Changed environment variable
     INPUT_FILE = "COTs Data Cleanup - 2025 R1.xlsx"
     
-    MANUFACTURERS = ["SMC"]
-    MAX_RECORDS = 200  # For testing
+    MANUFACTURERS = ["SKF"]
+    MAX_RECORDS = 230  # For testing
 
 
     if not API_KEY:

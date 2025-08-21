@@ -1230,7 +1230,7 @@ def main():
     verifier.output_file_path = OUTPUT_FILE_PATH
 
     # Configure your settings here:
-    allowed_manufacturers = ["SKF"]
+    allowed_manufacturers = ["NSK"]
     record_limit = 100
     validator_name = "Sagar"
 
